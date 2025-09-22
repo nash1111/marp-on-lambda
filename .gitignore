@@ -1,3 +1,5 @@
+.aws-sam
+
 # dependencies (bun install)
 node_modules
 

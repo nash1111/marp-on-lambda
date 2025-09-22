@@ -1,0 +1,10 @@
+node_modules
+.git
+.gitignore
+.env
+Dockerfile
+README.md
+bun.lockb
+*.log
+tsconfig.json
+index.ts

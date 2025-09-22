@@ -1,0 +1,31 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Marp-powered Markdown to editable PPTX converter running on a Bun custom runtime.
+
+Globals:
+  Function:
+    Timeout: 60
+    MemorySize: 1024
+
+Resources:
+  MarpFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      Dockerfile: Dockerfile
+      DockerContext: .
+      DockerTag: latest
+    Properties:
+      PackageType: Image
+      Architectures:
+        - x86_64
+      Events:
+        Convert:
+          Type: Api
+          Properties:
+            Path: /convert
+            Method: post
+
+Outputs:
+  ApiEndpoint:
+    Description: Invoke URL for the deployed API Gateway endpoint.
+    Value: !Sub 'https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/convert'
