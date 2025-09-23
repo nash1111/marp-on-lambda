@@ -4,8 +4,8 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "start": "bun run entry.js",
-    "convert:local": "bun run app.js"
+    "start": "bun run entry.ts",
+    "convert:local": "bun run app.ts"
   },
   "dependencies": {
     "@marp-team/marp-cli": "4.1.0"

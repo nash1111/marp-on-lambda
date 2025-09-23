@@ -19,7 +19,7 @@ bun install
 Run the handler directly and inspect the mocked response payload:
 
 ```bash
-bun run app.js
+bun run app.ts
 ```
 
 ## Build the Lambda Container

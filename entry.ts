@@ -1,4 +1,7 @@
-import { handler } from './app.js';
+import type { ApiGatewayEvent } from './app.ts';
+import { handler } from './app.ts';
+
+const globalResponse = typeof globalThis.Response === 'undefined' ? undefined : globalThis.Response;
 
 const runtimeApi = process.env.AWS_LAMBDA_RUNTIME_API;
 if (!runtimeApi) {
@@ -8,7 +11,35 @@ if (!runtimeApi) {
 
 const RUNTIME_BASE = `http://${runtimeApi}/2018-06-01/runtime`;
 
-function parseHeaderJson(value) {
+type JsonValue = unknown;
+
+interface LambdaContext {
+  readonly awsRequestId: string | null;
+  readonly invokedFunctionArn: string | null;
+  readonly functionName?: string;
+  readonly functionVersion?: string;
+  readonly memoryLimitInMB?: string;
+  readonly logGroupName?: string;
+  readonly logStreamName?: string;
+  readonly clientContext?: JsonValue;
+  readonly identity?: JsonValue;
+  readonly getRemainingTimeInMillis: () => number;
+}
+
+interface InvocationPayload {
+  readonly requestId: string;
+  readonly event: ApiGatewayEvent | JsonValue;
+  readonly context: LambdaContext;
+}
+
+interface SerialisedResult {
+  readonly body: unknown;
+  readonly headers: Record<string, string>;
+}
+
+type HandlerResult = Awaited<ReturnType<typeof handler>>;
+
+function parseHeaderJson(value: string | null): JsonValue | undefined {
   if (!value) return undefined;
   try {
     return JSON.parse(value);
@@ -18,10 +49,14 @@ function parseHeaderJson(value) {
   }
 }
 
-function buildContext(headers) {
+interface RuntimeHeaders {
+  get(name: string): string | null;
+}
+
+function buildContext(headers: RuntimeHeaders): LambdaContext {
   const awsRequestId = headers.get('lambda-runtime-aws-request-id');
   const deadline = Number(headers.get('lambda-runtime-deadline-ms'));
-  const invokedFunctionArn = headers.get('lambda-runtime-invoked-function-arn') || process.env.AWS_LAMBDA_FUNCTION_INVOKED_ARN;
+  const invokedFunctionArn = headers.get('lambda-runtime-invoked-function-arn') ?? process.env.AWS_LAMBDA_FUNCTION_INVOKED_ARN ?? null;
   const traceId = headers.get('lambda-runtime-trace-id');
   if (traceId) {
     process.env._X_AMZN_TRACE_ID = traceId;
@@ -38,26 +73,30 @@ function buildContext(headers) {
     clientContext: parseHeaderJson(headers.get('lambda-runtime-client-context')),
     identity: parseHeaderJson(headers.get('lambda-runtime-cognito-identity')),
     getRemainingTimeInMillis: () => {
-      if (!deadline) return 0;
+      if (!Number.isFinite(deadline)) return 0;
       return Math.max(0, deadline - Date.now());
-    }
+    },
   };
 }
 
-async function getNextInvocation() {
+async function getNextInvocation(): Promise<InvocationPayload> {
   const response = await fetch(`${RUNTIME_BASE}/invocation/next`);
   if (!response.ok) {
     throw new Error(`Failed to fetch next invocation: ${response.status} ${response.statusText}`);
   }
 
   const requestId = response.headers.get('lambda-runtime-aws-request-id');
-  const contentType = response.headers.get('content-type') || 'application/json';
+  if (!requestId) {
+    throw new Error('Runtime API response did not include aws request id');
+  }
+
+  const contentType = response.headers.get('content-type') ?? 'application/json';
   const payloadText = await response.text();
-  let event = payloadText;
+  let event: ApiGatewayEvent | JsonValue = payloadText;
 
   if (contentType.includes('application/json')) {
     try {
-      event = JSON.parse(payloadText);
+      event = JSON.parse(payloadText) as JsonValue;
     } catch (error) {
       console.warn('Unable to parse event payload as JSON, passing raw string to handler.', error);
     }
@@ -65,12 +104,12 @@ async function getNextInvocation() {
 
   return {
     requestId,
-    context: buildContext(response.headers),
-    event
+    context: buildContext(response.headers as RuntimeHeaders),
+    event,
   };
 }
 
-async function serialiseResult(result) {
+async function serialiseResult(result: HandlerResult): Promise<SerialisedResult> {
   if (result === undefined || result === null) {
     return { body: '', headers: {} };
   }
@@ -83,8 +122,8 @@ async function serialiseResult(result) {
     return { body: result, headers: { 'content-type': 'application/octet-stream' } };
   }
 
-  if (typeof Response !== 'undefined' && result instanceof Response) {
-    const headers = {};
+  if (globalResponse && result instanceof globalResponse) {
+    const headers: Record<string, string> = {};
     result.headers?.forEach?.((value, key) => {
       headers[key] = value;
     });
@@ -94,12 +133,12 @@ async function serialiseResult(result) {
   return { body: JSON.stringify(result), headers: { 'content-type': 'application/json' } };
 }
 
-async function postInvocationResponse(requestId, payload) {
+async function postInvocationResponse(requestId: string, payload: HandlerResult): Promise<void> {
   const { body, headers } = await serialiseResult(payload);
   const response = await fetch(`${RUNTIME_BASE}/invocation/${requestId}/response`, {
     method: 'POST',
     headers,
-    body
+    body: body as any,
   });
 
   if (!response.ok) {
@@ -107,7 +146,7 @@ async function postInvocationResponse(requestId, payload) {
   }
 }
 
-function stackToArray(stack) {
+function stackToArray(stack: string | undefined): string[] | undefined {
   if (!stack) return undefined;
   return stack
     .split('\n')
@@ -115,17 +154,18 @@ function stackToArray(stack) {
     .filter(Boolean);
 }
 
-async function postInvocationError(requestId, error) {
+async function postInvocationError(requestId: string, error: unknown): Promise<void> {
+  const err = error as Error;
   const payload = {
-    errorMessage: error?.message || 'Unhandled error',
-    errorType: error?.name || 'Error',
-    stackTrace: stackToArray(error?.stack)
+    errorMessage: err?.message ?? 'Unhandled error',
+    errorType: err?.name ?? 'Error',
+    stackTrace: stackToArray(err?.stack),
   };
 
   const response = await fetch(`${RUNTIME_BASE}/invocation/${requestId}/error`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
   });
 
   if (!response.ok) {
@@ -133,25 +173,27 @@ async function postInvocationError(requestId, error) {
   }
 }
 
-async function postInitError(error) {
+async function postInitError(error: unknown): Promise<void> {
+  const err = error as Error;
   const payload = {
-    errorMessage: error?.message || 'Initialization error',
-    errorType: error?.name || 'Error',
-    stackTrace: stackToArray(error?.stack)
+    errorMessage: err?.message ?? 'Initialization error',
+    errorType: err?.name ?? 'Error',
+    stackTrace: stackToArray(err?.stack),
   };
 
   await fetch(`${RUNTIME_BASE}/init/error`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
   });
 }
 
-async function mainLoop() {
+async function mainLoop(): Promise<void> {
+  // eslint-disable-next-line no-constant-condition
   while (true) {
     const { requestId, event, context } = await getNextInvocation();
     try {
-      const result = await handler(event, context);
+      const result = await handler(event as ApiGatewayEvent, context);
       await postInvocationResponse(requestId, result);
     } catch (error) {
       console.error('Handler failed', error);

@@ -24,10 +24,10 @@ WORKDIR /var/task
 COPY package.json bun.lock ./
 RUN bun install --ci
 
-COPY app.js entry.js ./
+COPY app.ts entry.ts ./
 
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
   PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=1 \
   PATH="/var/task/node_modules/.bin:${PATH}"
 
-ENTRYPOINT ["bun", "run", "entry.js"]
+ENTRYPOINT ["bun", "run", "entry.ts"]
